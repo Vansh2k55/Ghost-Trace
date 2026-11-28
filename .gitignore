@@ -1,0 +1,23 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Captured data, databases, indexes and models must never be committed
+data/
+screenshots/
+*.db
+*.db-wal
+*.db-shm
+*.faiss
+*.webp
+models/
+logs/
+*.log
+build_log.txt
+settings.json
+.env
+
+build/
+dist/
+benchmarks/output/

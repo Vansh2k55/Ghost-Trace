@@ -1,0 +1,13 @@
+[project]
+name = "ghosttrace"
+version = "1.0.0"
+description = "Privacy-first, local screen memory and search for Windows"
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+markers = ["models: needs the real OCR and embedding models (slower)"]
+filterwarnings = ["ignore::DeprecationWarning"]
