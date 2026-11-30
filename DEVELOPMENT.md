@@ -12,7 +12,7 @@ for setup see [README.md](README.md).
 | OCR | Local RapidOCR, line and indentation reconstruction, persistent bounded queue with retries | `core/ocr_engine.py`, `services/processing_service.py` |
 | Privacy | Consent before recording, allowlist and exclusions, blocked processes, title rules, best-effort redaction, retention and storage limits, full deletion | `core/privacy.py`, `storage/retention.py` |
 | Search | FTS5 and MiniLM/FAISS combined with Reciprocal Rank Fusion, date phrases, app/date/time filters | `search/` |
-| Interface | Home, Search, Timeline, Statistics, Settings, screenshot viewer, tray menu, close to tray, recording indicator | `ui/` |
+| Interface | Home, Search, Timeline, Statistics, Settings, screenshot viewer, tray menu, close to tray, recording indicator, dark and light themes | `ui/` |
 | Recovery | Pending work resumes after restart, vector index rebuilt if stale or damaged, orphan files removed | `storage/library.py` |
 | Tooling | Pytest suite, benchmark suite, PyInstaller spec, documentation | `tests/`, `benchmarks/`, `docs/` |
 
@@ -20,9 +20,9 @@ for setup see [README.md](README.md).
 
 | Check | State |
 |---|---|
-| Automated tests (106) | Pass |
+| Automated tests (107) | Pass |
 | Benchmarks | Run on synthetic screens; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md) |
-| Interface | Driven off-screen with synthetic data: pages, search, filters, viewer, deletion, tray actions, clear data. Not repeated after the last Settings and Statistics layout changes |
+| Interface | Driven off-screen with synthetic data in both themes: pages, theme switching, search, filters, viewer, deletion, tray actions, clear data |
 | Win32 and MSS capture | Checked on a test window created for the purpose |
 | Launch from source | Stayed running; about 290 MB RAM and no measurable CPU when idle |
 | PyInstaller build | Builds (about 1.1 GB). **The executable has not been run** |

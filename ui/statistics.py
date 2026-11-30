@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel
 
-from ui import styles
 from ui.controller import Controller
 from ui.widgets import (
     BarList,
@@ -47,13 +46,10 @@ class StatisticsPage(Page):
         header = QHBoxLayout()
         header.addWidget(label("Daily recording activity (last 14 recorded days)", "section"))
         header.addStretch()
-        for colour, text in (
-            (styles.SERIES_PRIMARY, "Retained"),
-            (styles.SERIES_SECONDARY, "Duplicates"),
-        ):
+        for name, text in (("swatchPrimary", "Retained"), ("swatchSecondary", "Duplicates")):
             swatch = QLabel()
             swatch.setFixedSize(10, 10)
-            swatch.setStyleSheet(f"background:{colour}; border-radius:2px;")
+            swatch.setObjectName(name)
             header.addWidget(swatch)
             header.addWidget(label(text, "muted"))
         activity.body.addLayout(header)

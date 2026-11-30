@@ -13,6 +13,7 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 HOME_ENV_VAR = "GHOSTTRACE_HOME"
+THEMES = ("dark", "light")
 
 
 def app_home() -> Path:
@@ -104,6 +105,7 @@ class Settings:
     auto_start_recording: bool = False
     minimize_to_tray: bool = True
     consent_given: bool = False
+    theme: str = "dark"  # one of THEMES
     max_pending_ocr: int = 200
 
     def validate(self) -> Settings:
@@ -122,6 +124,8 @@ class Settings:
         }
         self.excluded_apps = _clean_list(self.excluded_apps)
         self.excluded_title_keywords = _clean_list(self.excluded_title_keywords)
+        if self.theme not in THEMES:
+            self.theme = THEMES[0]
         return self
 
     @property

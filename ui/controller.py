@@ -40,6 +40,7 @@ class Signals(QObject):
 class Controller(QObject):
     status_changed = Signal(object)
     library_changed = Signal()
+    theme_changed = Signal(str)
     error = Signal(str)
 
     def __init__(self, signals: Signals, app: Application) -> None:

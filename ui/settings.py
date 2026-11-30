@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -29,6 +30,13 @@ class SettingsPage(Page):
         self.controller = controller
         body = ScrollBody()
         self.layout_.addWidget(body, 1)
+
+        appearance = self._section(body, "Appearance")
+        self.theme = QComboBox()
+        self.theme.addItem("Dark", "dark")
+        self.theme.addItem("Light", "light")
+        self.theme.setFixedWidth(240)
+        appearance.addRow("Theme", self.theme)
 
         capture = self._section(body, "Capture")
         self.interval = self._spin(capture, "Capture interval", 3, 600, " seconds")
@@ -130,9 +138,10 @@ class SettingsPage(Page):
         spin = QSpinBox()
         spin.setRange(low, high)
         spin.setSuffix(suffix)
-        # The value is typed, or stepped with the arrow keys and mouse wheel.
-        spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        # The value is typed, or stepped with the arrow keys and mouse wheel; the style
+        # sheet hides the arrow buttons.
         spin.setFixedWidth(240)
+        spin.lineEdit().setTextMargins(8, 0, 0, 0)
         form.addRow(name, spin)
         return spin
 
@@ -152,6 +161,7 @@ class SettingsPage(Page):
 
     def refresh(self) -> None:
         settings = self.controller.app.settings.current
+        self.theme.setCurrentIndex(self.theme.findData(settings.theme))
         self.interval.setValue(settings.capture_interval_seconds)
         self.idle.setValue(settings.idle_timeout_seconds)
         self.threshold.setValue(settings.dedup_min_changed_pixels)
@@ -207,6 +217,7 @@ class SettingsPage(Page):
             "Continue?",
         ):
             return
+        settings.theme = self.theme.currentData()
         settings.capture_interval_seconds = self.interval.value()
         settings.idle_timeout_seconds = self.idle.value()
         settings.dedup_min_changed_pixels = self.threshold.value()
@@ -224,6 +235,7 @@ class SettingsPage(Page):
         except OSError as error:
             QMessageBox.critical(self, "Settings", f"Settings could not be saved: {error}")
             return
+        self.controller.theme_changed.emit(settings.theme)
         self.refresh()
         self.saved.setText("Saved")
 
@@ -278,6 +290,7 @@ class SettingsPage(Page):
             return
         self.controller.app.settings.reset()
         self.controller.app.settings_changed()
+        self.controller.theme_changed.emit(self.controller.app.settings.current.theme)
         self.refresh()
         self.saved.setText("Settings reset")
 

@@ -22,6 +22,7 @@ class SearchPage(Page):
         )
         self.controller = controller
         self._request = 0  # identifies the newest search, so stale replies are ignored
+        self._shown: SearchResponse | None = None  # results currently on screen
 
         row = QHBoxLayout()
         self.query = QLineEdit()
@@ -82,7 +83,13 @@ class SearchPage(Page):
             failed,
         )
 
+    def redraw(self) -> None:
+        """Rebuild visible results, whose highlight colour is part of their text."""
+        if self._shown is not None:
+            self._show_results(self._shown)
+
     def _show_message(self, message: str) -> None:
+        self._shown = None
         self.results.clear()
         self.results.content.addWidget(label(message, "muted", wrap=True))
 
@@ -101,6 +108,7 @@ class SearchPage(Page):
             )
             return
         self.results.clear()
+        self._shown = response
         ids = [result.memory.id for result in response.results]
         for position, result in enumerate(response.results, start=1):
             footer = f"#{position}  ·  Score {result.score:.4f}"

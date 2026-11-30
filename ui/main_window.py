@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -15,17 +16,18 @@ from PySide6.QtWidgets import (
 )
 
 from services.capture_service import CaptureStatus, RecordingState
+from ui import styles
 from ui.controller import Controller
 from ui.home import HomePage
 from ui.search_page import SearchPage
 from ui.settings import SettingsPage
 from ui.statistics import StatisticsPage
 from ui.system_tray import (
-    STATE_COLOUR,
     STATE_NAME,
     RecordingIndicator,
     SystemTray,
     app_icon,
+    state_colour,
 )
 from ui.timeline import TimelinePage
 from ui.widgets import Page, forget_thumbnails, label
@@ -111,6 +113,7 @@ class MainWindow(QMainWindow):
         controller.status_changed.connect(self.show_status)
         controller.library_changed.connect(self._library_changed)
         controller.error.connect(self._show_error)
+        controller.theme_changed.connect(self.change_theme)
         # Debounce so rapid captures do not rebuild a page repeatedly.
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
@@ -146,7 +149,7 @@ class MainWindow(QMainWindow):
 
     def show_status(self, status: CaptureStatus) -> None:
         self.state_label.setText(f"● {STATE_NAME[status.state]}")
-        self.state_label.setStyleSheet(f"color:{STATE_COLOUR[status.state]};")
+        self.state_label.setStyleSheet(f"color:{state_colour(status.state)};")
         self.state_detail.setText(status.detail)
         self.state_detail.setVisible(bool(status.detail))
         self.toggle.setText(
@@ -165,6 +168,15 @@ class MainWindow(QMainWindow):
             self.indicator.show_in_corner()
         else:
             self.indicator.hide()
+
+    def change_theme(self, name: str) -> None:
+        if name == styles.current:
+            return
+        styles.apply_theme(QApplication.instance(), name)
+        # These colours are set when drawn, so they have to be applied again.
+        self.show_status(self.controller.status)
+        self.tray.show_status(self.controller.status)
+        self.search.redraw()
 
     def _library_changed(self) -> None:
         if self.isVisible() and not self.isMinimized() and not self._refresh_timer.isActive():

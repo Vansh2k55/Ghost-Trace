@@ -17,7 +17,8 @@ account, API key or GPU.
 - Timeline, screenshot viewer, copy text, delete one memory or a whole period
 - Statistics measured from your own data
 - Best-effort redaction of keys, tokens, passwords and card numbers; retention and storage limits
-- Dark desktop interface, system tray and an always-visible recording indicator
+- Desktop interface with dark and light themes, system tray and an always-visible recording
+  indicator
 
 **Stored data is not encrypted by GhostTrace, and redaction cannot catch every secret.**
 Read [docs/PRIVACY.md](docs/PRIVACY.md) before relying on it.
@@ -80,6 +81,7 @@ the `GHOSTTRACE_HOME` environment variable.
 | Retention | 30 days |
 | Storage limit | 2 GB |
 | Start recording automatically | Off |
+| Theme | Dark (light available) |
 
 ## Tests and benchmarks
 ```powershell

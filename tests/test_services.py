@@ -6,6 +6,7 @@ import pytest
 
 from core.capture import mask_areas
 from core.pipeline import Outcome, ProcessingPipeline
+from config.settings import SettingsStore
 from core.privacy import REDACTED
 from core.window_detector import WindowInfo
 from services.application import Application, migrate_storage, validate_new_storage
@@ -309,3 +310,15 @@ def test_storage_folder_migration(tmp_path, settings_store, fake):
     )
     assert moved.search.search("moved").results
     moved.shutdown()
+
+
+def test_theme_is_saved_and_unknown_values_fall_back(tmp_path):
+    path = tmp_path / "settings.json"
+    store = SettingsStore(path)
+    assert store.current.theme == "dark"
+    store.current.theme = "light"
+    store.save()
+    assert SettingsStore(path).current.theme == "light"
+    store.current.theme = "neon"
+    store.save()
+    assert SettingsStore(path).current.theme == "dark"

@@ -159,7 +159,7 @@ class Thumbnail(QLabel):
         super().__init__()
         self.setFixedSize(THUMBNAIL)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setStyleSheet(f"background:{styles.BG}; border-radius:8px;")
+        self.setObjectName("thumbnail")
         key = memory.image_path
         if key in _cache:
             _cache.move_to_end(key)

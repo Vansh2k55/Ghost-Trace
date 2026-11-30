@@ -10,11 +10,6 @@ from services.capture_service import CaptureStatus, RecordingState
 from ui import styles
 from ui.controller import Controller
 
-STATE_COLOUR = {
-    RecordingState.RECORDING: styles.RECORDING,
-    RecordingState.PAUSED: styles.PAUSED,
-    RecordingState.STOPPED: styles.STOPPED,
-}
 STATE_NAME = {
     RecordingState.RECORDING: "Recording",
     RecordingState.PAUSED: "Paused",
@@ -22,8 +17,17 @@ STATE_NAME = {
 }
 
 
+def state_colour(state: RecordingState) -> str:
+    """The active theme's colour for a recording state."""
+    return {
+        RecordingState.RECORDING: styles.RECORDING,
+        RecordingState.PAUSED: styles.PAUSED,
+        RecordingState.STOPPED: styles.STOPPED,
+    }[state]
+
+
 def app_icon(state: RecordingState = RecordingState.STOPPED) -> QIcon:
-    """A purple tile with a status dot whose shape and colour show the state."""
+    """An accent-coloured tile with a status dot whose shape and colour show the state."""
     pixmap = QPixmap(64, 64)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
@@ -37,7 +41,7 @@ def app_icon(state: RecordingState = RecordingState.STOPPED) -> QIcon:
     painter.drawEllipse(22, 20, 14, 14)
     painter.setBrush(QColor("#111114"))
     painter.drawEllipse(30, 30, 34, 34)
-    painter.setBrush(QColor(STATE_COLOUR[state]))
+    painter.setBrush(QColor(state_colour(state)))
     if state is RecordingState.RECORDING:
         painter.drawEllipse(35, 35, 24, 24)
     elif state is RecordingState.PAUSED:
@@ -123,15 +127,10 @@ class RecordingIndicator(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setObjectName("indicator")
-        self.setStyleSheet(
-            f"QWidget#indicator {{ background:{styles.SIDEBAR}; "
-            f"border:1px solid {styles.RECORDING}; }}"
-            "QPushButton { padding: 3px 10px; }"
-        )
         row = QHBoxLayout(self)
         row.setContentsMargins(10, 5, 6, 5)
         text = QLabel("● GhostTrace is recording")
-        text.setStyleSheet(f"color:{styles.RECORDING}; font-weight:600;")
+        text.setObjectName("recordingText")
         row.addWidget(text)
         pause = QPushButton("Pause")
         pause.clicked.connect(lambda: controller.pause_recording())

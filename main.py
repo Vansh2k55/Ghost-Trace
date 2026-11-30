@@ -63,14 +63,12 @@ def main(argv: list[str] | None = None) -> int:
     from services.application import Application
     from ui.controller import Controller, Signals
     from ui.main_window import MainWindow
-    from ui.styles import STYLESHEET
+    from ui.styles import apply_theme
     from ui.system_tray import app_icon
 
     qt = QApplication(sys.argv[:1])
     qt.setApplicationName("GhostTrace")
     qt.setStyle("Fusion")
-    qt.setStyleSheet(STYLESHEET)
-    qt.setWindowIcon(app_icon())
     qt.setQuitOnLastWindowClosed(False)
 
     # Two instances writing to the same index would corrupt it.
@@ -82,11 +80,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    settings = SettingsStore()
+    apply_theme(qt, settings.current.theme)
+    qt.setWindowIcon(app_icon())
     signals = Signals()
     embedder = SentenceEmbedder()
     try:
         application = Application(
-            SettingsStore(),
+            settings,
             embedder=embedder,
             on_status=signals.status.emit,
             on_error=signals.error.emit,
