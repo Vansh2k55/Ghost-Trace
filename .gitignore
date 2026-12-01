@@ -16,6 +16,8 @@ logs/
 *.log
 build_log.txt
 settings.json
+key.bin
+encryption.pending
 .env
 
 build/

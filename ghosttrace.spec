@@ -4,21 +4,19 @@
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 datas = collect_data_files("rapidocr")  # configuration and ONNX models
-for package in ("sentence-transformers", "transformers", "huggingface_hub", "torch",
-                "tokenizers", "safetensors", "numpy", "tqdm", "regex", "requests",
-                "packaging", "filelock", "pyyaml"):
+for package in ("huggingface_hub", "tokenizers", "numpy", "tqdm", "filelock", "pyyaml"):
     datas += copy_metadata(package)
 
-hidden = collect_submodules("rapidocr") + collect_submodules("sentence_transformers")
-hidden += ["transformers.models.bert", "transformers.models.bert.modeling_bert",
-           "transformers.models.bert.tokenization_bert"]
+hidden = collect_submodules("rapidocr") + ["sqlcipher3", "win32crypt"]
 
 analysis = Analysis(
     ["main.py"],
     pathex=["."],
     datas=datas,
     hiddenimports=hidden,
-    excludes=["tkinter", "matplotlib", "pytest", "benchmarks", "tests", "IPython"],
+    # PyTorch and friends may still be installed in an older environment.
+    excludes=["tkinter", "matplotlib", "pytest", "benchmarks", "tests", "IPython", "torch",
+              "transformers", "sentence_transformers", "sklearn", "scipy", "sympy"],
 )
 pyz = PYZ(analysis.pure)
 exe = EXE(

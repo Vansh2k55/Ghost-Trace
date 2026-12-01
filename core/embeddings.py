@@ -15,6 +15,11 @@ from config.settings import app_home
 log = logging.getLogger(__name__)
 
 MODEL_ID = "sentence-transformers/all-MiniLM-L6-v2"
+# Pinned so that every installation downloads the same, tested files.
+MODEL_REVISION = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
+MODEL_FILES = ("tokenizer.json", "onnx/model.onnx")
+MAX_TOKENS = 256
+BATCH_SIZE = 16
 DIMENSION = 384
 # The model reads at most 256 tokens; leave room for the window title header.
 CHUNK_TOKENS = 200
@@ -48,63 +53,88 @@ def download_model(target: Path | None = None) -> Path:
     target = target or model_directory()
     snapshot_download(
         MODEL_ID,
+        revision=MODEL_REVISION,
         local_dir=target,
-        allow_patterns=["*.json", "*.txt", "model.safetensors", "1_Pooling/*"],
+        allow_patterns=list(MODEL_FILES),
     )
     return target
 
 
 class SentenceEmbedder:
-    """Loads the model from disk on first use and never goes to the network."""
+    """all-MiniLM-L6-v2 on ONNX Runtime: mean pooling, then L2 normalisation.
+
+    Loads from disk on first use and never goes to the network. The vectors match
+    those of the original PyTorch model to within floating-point error.
+    """
 
     dimension = DIMENSION
 
     def __init__(self, directory: Path | None = None, threads: int = 4) -> None:
         self.directory = directory or model_directory()
         self._threads = threads
-        self._model = None
+        self._session = None
+        self._batcher = None  # truncates and pads for the model
+        self._counter = None  # counts tokens of whole text
         self._lock = threading.Lock()
 
     def available(self) -> bool:
-        return (self.directory / "model.safetensors").exists() and (
-            self.directory / "modules.json"
-        ).exists()
+        return all((self.directory / name).exists() for name in MODEL_FILES)
 
-    def _load(self):
-        if self._model is None:
-            if not self.available():
-                raise ModelMissingError(
-                    "The embedding model is not installed. Run "
-                    "'python scripts/download_models.py' once."
-                )
-            os.environ["HF_HUB_OFFLINE"] = "1"
-            os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
-            import torch
-            from sentence_transformers import SentenceTransformer
-
-            torch.set_num_threads(self._threads)
-            self._model = SentenceTransformer(
-                str(self.directory), device="cpu", local_files_only=True
+    def _load(self) -> None:
+        if self._session is not None:
+            return
+        if not self.available():
+            raise ModelMissingError(
+                "The embedding model is not installed. Run "
+                "'GhostTrace --download-model' once."
             )
-        return self._model
+        import onnxruntime
+        from tokenizers import Tokenizer
+
+        vocabulary = str(self.directory / "tokenizer.json")
+        batcher = Tokenizer.from_file(vocabulary)
+        batcher.enable_truncation(max_length=MAX_TOKENS)
+        batcher.enable_padding()
+        counter = Tokenizer.from_file(vocabulary)
+        counter.no_truncation()
+        counter.no_padding()
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = self._threads
+        options.inter_op_num_threads = 1
+        self._session = onnxruntime.InferenceSession(
+            str(self.directory / "onnx" / "model.onnx"),
+            sess_options=options,
+            providers=["CPUExecutionProvider"],
+        )
+        self._batcher, self._counter = batcher, counter
 
     def encode(self, texts: list[str]) -> np.ndarray:
         if not texts:
             return np.empty((0, self.dimension), dtype=np.float32)
+        batches: list[np.ndarray] = []
         with self._lock:
-            vectors = self._load().encode(
-                texts,
-                batch_size=16,
-                normalize_embeddings=True,
-                convert_to_numpy=True,
-                show_progress_bar=False,
-            )
-        return np.asarray(vectors, dtype=np.float32)
+            self._load()
+            for start in range(0, len(texts), BATCH_SIZE):
+                encoded = self._batcher.encode_batch(texts[start : start + BATCH_SIZE])
+                mask = np.array([e.attention_mask for e in encoded], np.int64)
+                hidden = self._session.run(
+                    None,
+                    {
+                        "input_ids": np.array([e.ids for e in encoded], np.int64),
+                        "attention_mask": mask,
+                        "token_type_ids": np.array([e.type_ids for e in encoded], np.int64),
+                    },
+                )[0]
+                weights = mask[..., None].astype(np.float32)
+                pooled = (hidden * weights).sum(axis=1) / weights.sum(axis=1)
+                norms = np.linalg.norm(pooled, axis=1, keepdims=True)
+                batches.append(pooled / np.maximum(norms, 1e-12))
+        return np.concatenate(batches).astype(np.float32)
 
     def count_tokens(self, text: str) -> int:
         with self._lock:
-            tokenizer = self._load().tokenizer
-            return len(tokenizer.tokenize(text))
+            self._load()
+            return len(self._counter.encode(text, add_special_tokens=False).ids)
 
 
 def chunk_text(

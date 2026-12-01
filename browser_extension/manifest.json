@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "GhostTrace Link",
+  "version": "1.0.0",
+  "description": "Tells the GhostTrace app on this computer the title and address of the active tab, so memories can keep their links.",
+  "permissions": ["tabs", "storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "action": { "default_title": "GhostTrace Link settings" }
+}

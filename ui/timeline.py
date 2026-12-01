@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 
 from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QPushButton
 
+from storage.database import Memory, MemoryFilter
 from ui.controller import Controller
 from ui.filters import FilterBar
 from ui.screenshot_viewer import ScreenshotViewer
@@ -20,6 +22,8 @@ class TimelinePage(Page):
         self.controller = controller
         self._ids: list[int] = []
         self._offset = 0
+        self._request = 0  # identifies the current filter selection
+        self._loading = False
         self._last_group: tuple[str, int] | None = None
         self._more: QPushButton | None = None
 
@@ -36,6 +40,8 @@ class TimelinePage(Page):
         row.addWidget(refresh)
         self.delete_button = QPushButton("Delete shown period…")
         self.delete_button.setObjectName("danger")
+        # Without any filter, clearing everything belongs in Settings.
+        self.delete_button.setToolTip("Deletes every memory that matches the filters above.")
         self.delete_button.clicked.connect(self._delete_period)
         row.addWidget(self.delete_button)
         self.layout_.addLayout(row)
@@ -49,28 +55,43 @@ class TimelinePage(Page):
         self.reload()
 
     def reload(self) -> None:
+        self._request += 1
         self.list.clear()
         self.list.verticalScrollBar().setValue(0)
         self._ids, self._offset, self._last_group, self._more = [], 0, None, None
-        filters = self.filters.value()
-        total = self.controller.app.library.db.count_memories(filters)
-        self.summary.setText(f"{total:,} memories")
-        self.delete_button.setEnabled(total > 0)
-        # Without any filter, clearing everything belongs in Settings.
-        self.delete_button.setToolTip("Deletes every memory that matches the filters above.")
-        if not total:
-            self.list.content.addWidget(label("No memories match these filters.", "muted"))
-            return
+        self._loading = False
+        self.summary.setText("Loading…")
+        self.delete_button.setEnabled(False)
         self._load_page()
 
     def _load_page(self) -> None:
+        if self._loading:
+            return
+        self._loading = True
         if self._more is not None:
             self._more.hide()
             self._more.deleteLater()
             self._more = None
         db = self.controller.app.library.db
-        batch = db.list_memories(self.filters.value(), PAGE_SIZE + 1, self._offset)
-        has_more = len(batch) > PAGE_SIZE
+        filters: MemoryFilter = self.filters.value()
+        offset, request = self._offset, self._request
+
+        def load() -> tuple[int, list[Memory]]:
+            return db.count_memories(filters), db.list_memories(filters, PAGE_SIZE + 1, offset)
+
+        def done(result: tuple[int, list[Memory]]) -> None:
+            if request == self._request:
+                self._loading = False
+                self._show(*result)
+
+        self.controller.run(load, done)
+
+    def _show(self, total: int, batch: list[Memory]) -> None:
+        self.summary.setText(f"{total:,} memories")
+        self.delete_button.setEnabled(total > 0)
+        if not total:
+            self.list.content.addWidget(label("No memories match these filters.", "muted"))
+            return
         shown = set(self._ids)
         for memory in batch[:PAGE_SIZE]:
             if memory.id in shown:
@@ -89,7 +110,7 @@ class TimelinePage(Page):
             card.opened.connect(self._open)
             self.list.content.addWidget(card)
         self._offset += PAGE_SIZE
-        if has_more:
+        if len(batch) > PAGE_SIZE:
             self._more = QPushButton("Load more")
             self._more.clicked.connect(self._load_page)
             self.list.content.addWidget(self._more)
@@ -107,14 +128,17 @@ class TimelinePage(Page):
 
     def _delete_period(self) -> None:
         filters = self.filters.value()
-        count = self.controller.app.library.db.count_memories(filters)
+        db = self.controller.app.library.db
+        count = db.count_memories(filters)
         if not count:
             return
         scope = "ALL memories" if filters.is_empty else f"the {count:,} memories matching the filters"
+        pinned = db.count_memories(replace(filters, pinned=True))
+        note = f" This includes {pinned:,} pinned." if pinned else ""
         answer = QMessageBox.warning(
             self,
             "Delete memories",
-            f"Permanently delete {scope} ({count:,} in total)? This cannot be undone.",
+            f"Permanently delete {scope} ({count:,} in total)?{note} This cannot be undone.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )

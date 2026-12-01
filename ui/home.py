@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLineEdit, QPushButton
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLineEdit, QMenu, QPushButton
 
 from services.capture_service import CaptureStatus, RecordingState
-from ui.controller import Controller
+from ui.controller import PAUSE_CHOICES, RECENT_DELETE_MINUTES, Controller
 from ui.screenshot_viewer import ScreenshotViewer
 from ui.widgets import Card, MemoryCard, Page, ScrollBody, StatCard, format_bytes, label
 
@@ -25,23 +25,35 @@ class HomePage(Page):
     def __init__(self, controller: Controller) -> None:
         super().__init__("Home", "A private, searchable memory of your allowed applications.")
         self.controller = controller
+        self._request = 0
 
         status_card = Card()
-        row = QHBoxLayout()
-        column = QHBoxLayout()
+        heading = QHBoxLayout()
         self.state = label("", "section")
-        self.detail = label("", "muted")
-        column.addWidget(self.state)
-        column.addWidget(self.detail)
-        row.addLayout(column)
-        row.addStretch()
+        self.detail = label("", "muted", wrap=True)
+        heading.addWidget(self.state)
+        heading.addWidget(self.detail, 1)
+        status_card.body.addLayout(heading)
+        row = QHBoxLayout()
         self.toggle = QPushButton()
         self.toggle.setObjectName("primary")
         self.toggle.clicked.connect(lambda: controller.toggle_recording(self.window()))
+        self.pause_for = QPushButton("Pause for")
+        menu = QMenu(self.pause_for)
+        for text, minutes in PAUSE_CHOICES:
+            menu.addAction(text, lambda minutes=minutes: controller.pause_recording(minutes))
+        self.pause_for.setMenu(menu)
         self.stop = QPushButton("Stop")
         self.stop.clicked.connect(lambda: controller.stop_recording())
-        row.addWidget(self.toggle)
-        row.addWidget(self.stop)
+        self.forget = QPushButton(f"Delete last {RECENT_DELETE_MINUTES} minutes…")
+        self.forget.setObjectName("danger")
+        self.forget.clicked.connect(
+            lambda: controller.confirm_delete_recent(self.window(), self._deleted)
+        )
+        for button in (self.toggle, self.pause_for, self.stop):
+            row.addWidget(button)
+        row.addStretch()
+        row.addWidget(self.forget)
         status_card.body.addLayout(row)
         self.layout_.addWidget(status_card)
 
@@ -79,11 +91,15 @@ class HomePage(Page):
         self.state.setText(state_text)
         self.toggle.setText(action)
         self.stop.setEnabled(status.state is not RecordingState.STOPPED)
-        if status.detail:
-            detail = f"Waiting: {status.detail}"
-        elif status.state is RecordingState.RECORDING:
-            apps = ", ".join(self.controller.app.settings.current.allowed_apps.values())
-            detail = f"Capturing the active window of: {apps or 'no applications'}"
+        self.pause_for.setEnabled(status.state is not RecordingState.STOPPED)
+        if status.state is RecordingState.RECORDING:
+            if status.detail:
+                detail = f"Waiting: {status.detail}"
+            else:
+                apps = ", ".join(self.controller.app.settings.current.allowed_apps.values())
+                detail = f"Capturing the active window of: {apps or 'no applications'}"
+        elif status.detail:
+            detail = f"Nothing is being captured; {status.detail}."
         else:
             detail = "Nothing is being captured."
         self.detail.setText(detail)
@@ -92,29 +108,53 @@ class HomePage(Page):
         if text := self.query.text().strip():
             self.search_requested.emit(text)
 
+    def _deleted(self, count: int) -> None:
+        self.refresh()
+
     def refresh(self) -> None:
+        """Read the figures on a background thread, then show them."""
         library = self.controller.app.library
-        db = library.db
-        total = db.count_memories()
-        pending = db.pending_count()
-        self.memories.set(f"{total:,}", f"{pending} waiting for text recognition" if pending else "")
+        self._request += 1
+        request = self._request
+
+        def load() -> dict:
+            db = library.db
+            return {
+                "total": db.count_memories(),
+                "pending": db.pending_count(),
+                "storage": library.storage_bytes(),
+                "totals": db.stat_totals(),
+                "recent": db.list_memories(limit=RECENT_COUNT),
+            }
+
+        def done(data: dict) -> None:
+            if request == self._request:
+                self._show(data)
+
+        self.controller.run(load, done)
+
+    def _show(self, data: dict) -> None:
+        total, pending, totals = data["total"], data["pending"], data["totals"]
+        note = f"{pending} waiting for text recognition" if pending else ""
+        if pending and self.controller.app.processing.deferred():
+            note += " (waiting for mains power)"
+        self.memories.set(f"{total:,}", note)
         limit = self.controller.app.settings.current.max_storage_mb
         self.storage.set(
-            format_bytes(library.storage_bytes()),
+            format_bytes(data["storage"]),
             f"Limit {format_bytes(limit * 1024 * 1024)}" if limit else "No limit",
         )
-        totals = db.stat_totals()
         share = totals["duplicates"] / totals["captured"] if totals["captured"] else 0
         self.duplicates.set(
             f"{totals['duplicates']:,}",
             f"{share:.0%} of {totals['captured']:,} captures" if totals["captured"] else "",
         )
-        recent = db.list_memories(limit=RECENT_COUNT)
+        recent = data["recent"]
         self.recent.clear()
         if not recent:
             self.recent.content.addWidget(
                 label(
-                    "No memories yet. Start recording, then use Chrome or VS Code.",
+                    "No memories yet. Start recording, then use one of your allowed applications.",
                     "muted",
                 )
             )

@@ -14,6 +14,7 @@ log = logging.getLogger(__name__)
 
 HOME_ENV_VAR = "GHOSTTRACE_HOME"
 THEMES = ("dark", "light")
+HOTKEYS = ("Ctrl+Alt+G", "Ctrl+Alt+F", "Ctrl+Shift+F9")
 
 
 def app_home() -> Path:
@@ -107,6 +108,15 @@ class Settings:
     consent_given: bool = False
     theme: str = "dark"  # one of THEMES
     max_pending_ocr: int = 200
+    compress_after_days: int = 0  # 0 keeps old screenshots at full size
+    encrypt_data: bool = False  # applied the next time the application starts
+    ocr_changed_regions: bool = True
+    delay_ocr_on_battery: bool = False
+    hotkey_enabled: bool = True
+    hotkey: str = HOTKEYS[0]
+    browser_link_enabled: bool = False
+    browser_link_port: int = 47615
+    browser_link_token: str = ""
 
     def validate(self) -> Settings:
         self.capture_interval_seconds = _clamp(self.capture_interval_seconds, 3, 600)
@@ -126,6 +136,10 @@ class Settings:
         self.excluded_title_keywords = _clean_list(self.excluded_title_keywords)
         if self.theme not in THEMES:
             self.theme = THEMES[0]
+        self.compress_after_days = _clamp(self.compress_after_days, 0, 3650)
+        if self.hotkey not in HOTKEYS:
+            self.hotkey = HOTKEYS[0]
+        self.browser_link_port = _clamp(self.browser_link_port, 1024, 65535)
         return self
 
     @property
@@ -189,13 +203,15 @@ class SettingsStore:
             os.replace(temp, self.path)
 
     def reset(self) -> Settings:
-        """Restore defaults, keeping consent and the storage location."""
+        """Restore defaults, keeping consent, storage location, encryption and pairing."""
         with self._lock:
             old = self._settings
             fresh = Settings(
                 consent_given=old.consent_given,
                 storage_dir=old.storage_dir,
                 previous_storage_dir=old.previous_storage_dir,
+                encrypt_data=old.encrypt_data,
+                browser_link_token=old.browser_link_token,
             )
             self.save(fresh)
             return fresh

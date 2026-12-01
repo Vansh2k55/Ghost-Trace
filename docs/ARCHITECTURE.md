@@ -18,7 +18,7 @@
 | `core/` | Window detection, capture, deduplication, OCR, privacy, embeddings, per-screenshot pipeline |
 | `storage/` | SQLite, screenshot files, FAISS index, retention, and the `Library` that coordinates them |
 | `search/` | Date phrases, FTS5 queries, vector search, rank fusion, result assembly |
-| `services/` | Capture and processing threads, application wiring. No Qt dependency |
+| `services/` | Capture and processing threads, browser link, application wiring. No Qt dependency |
 | `ui/` | PySide6 pages, tray and indicator |
 
 ## Decisions
@@ -47,6 +47,32 @@ survives restarts, nothing accumulates in memory, and capture stops adding rows 
 process cannot cause an endless crash loop. After three failures the screenshot is deleted,
 because without OCR it cannot be checked for secrets.
 
+### Schema migrations
+`PRAGMA user_version` records the schema version. `_MIGRATIONS` in `storage/database.py` holds
+the statements for each step, applied in one transaction. Released steps are never edited.
+
+### The embedding model runs on ONNX Runtime
+OCR already needs ONNX Runtime, so running MiniLM on it removes PyTorch. Tokenisation uses the
+`tokenizers` library; mean pooling and normalisation are done in NumPy. The vectors matched the
+PyTorch implementation to within floating-point error, so existing indexes remain valid.
+
+### Reading only changed regions
+If a frame differs from the previous processed frame of the same window only within a short
+horizontal strip, only that strip is recognised and the other lines are reused with their
+positions. The strip is widened so no known line is cut. The whole frame is read when the change
+covers more than 40% of the height, when the predecessor was redacted (a continuing secret could
+otherwise be missed) or shrunk, or when sizes differ.
+
+### Encryption
+`storage/encryption.py` converts data before it is opened. A converted database is verified
+before it replaces the original; files are converted one by one and carry a header, and a marker
+file makes an interrupted conversion resume. The key is removed only after everything has been
+decrypted.
+
+### Browser link
+A small HTTP server on `127.0.0.1` accepts tab reports with a pairing token. It checks the Host
+header and rejects web origins. Reports stay in memory until a matching window is captured.
+
 ### RapidOCR instead of Tesseract or PaddlePaddle
 Both options in the brief add installation friction on Windows: Tesseract needs a separate
 installer, and PaddlePaddle is a large framework with its own build constraints. RapidOCR runs
@@ -66,7 +92,9 @@ switching between two tabs. After OCR, a frame with a very small visual change *
 text is merged into the previous one.
 
 ### Hybrid ranking
-Keyword search runs an all-terms query first, then an any-term query. Semantic search takes the
+Keyword search matches all words exactly, then any word exactly, then words as prefixes plus
+indexed words close to ones that match nothing (typos), so looser matches only add results below
+exact ones. Semantic search takes the
 best chunk per memory, with a similarity floor of 0.18. The two ranked lists are combined with
 Reciprocal Rank Fusion (k = 60), which uses ranks only, so unrelated score scales are never
 mixed. Near-identical results from the same window are folded into one.
@@ -74,10 +102,11 @@ mixed. Near-identical results from the same window are folded into one.
 ### Threads
 | Thread | Work |
 |---|---|
-| UI | Widgets and short database reads |
+| UI | Widgets and small database reads |
 | capture | Window checks, grab, deduplication |
 | processing | OCR, redaction, embedding, retention |
-| ui-task pool (3) | Search, image decoding, deletion |
+| ui-task pool (3) | Search, page queries, image decoding, deletion |
+| browser-link | Extension reports, only when enabled |
 
 Each thread has its own SQLite connection. Writes are serialised by a lock; WAL mode lets reads
 continue. Services report to the UI through Qt signals.

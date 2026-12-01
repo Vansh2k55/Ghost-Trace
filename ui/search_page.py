@@ -119,12 +119,14 @@ class SearchPage(Page):
             card = MemoryCard(
                 self.controller, result.memory, result.snippet, response.terms, footer
             )
-            card.opened.connect(lambda i, ids=ids: self._open(ids, i))
+            card.opened.connect(
+                lambda i, ids=ids, terms=response.terms: self._open(ids, i, terms)
+            )
             self.results.content.addWidget(card)
 
-    def _open(self, ids: list[int], memory_id: int) -> None:
+    def _open(self, ids: list[int], memory_id: int, terms: list[str]) -> None:
         before = self.controller.app.library.revision
-        ScreenshotViewer(self.controller, ids, memory_id, self.window()).exec()
+        ScreenshotViewer(self.controller, ids, memory_id, self.window(), terms=terms).exec()
         if self.controller.app.library.revision != before:
             self.run_search()
 

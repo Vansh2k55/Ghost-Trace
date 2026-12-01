@@ -5,7 +5,14 @@ from __future__ import annotations
 from datetime import datetime, time, timedelta
 
 from PySide6.QtCore import QDate, Signal
-from PySide6.QtWidgets import QCheckBox, QComboBox, QDateEdit, QHBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDateEdit,
+    QHBoxLayout,
+    QVBoxLayout,
+    QWidget,
+)
 
 from storage.database import MemoryFilter
 from ui.widgets import label
@@ -16,9 +23,14 @@ class FilterBar(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(8)
+        # Two rows, so that nothing is squeezed at the minimum window width.
+        rows = QVBoxLayout(self)
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(8)
+        row, second = QHBoxLayout(), QHBoxLayout()
+        for line in (row, second):
+            line.setSpacing(8)
+            rows.addLayout(line)
 
         self.app = QComboBox()
         self.app.setMinimumWidth(180)
@@ -34,14 +46,19 @@ class FilterBar(QWidget):
         row.addWidget(label("to", "muted"))
         row.addWidget(self.end)
 
+        row.addStretch()
+
         self.hour_from = self._hour_combo("Any time", suffix=":00")
         self.hour_to = self._hour_combo("Any time", suffix=":59")
-        row.addSpacing(8)
-        row.addWidget(label("From", "muted"))
-        row.addWidget(self.hour_from)
-        row.addWidget(label("until", "muted"))
-        row.addWidget(self.hour_to)
-        row.addStretch()
+        second.addWidget(label("From", "muted"))
+        second.addWidget(self.hour_from)
+        second.addWidget(label("until", "muted"))
+        second.addWidget(self.hour_to)
+        second.addSpacing(8)
+        self.pinned = QCheckBox("Pinned only")
+        self.pinned.toggled.connect(lambda _: self.changed.emit())
+        second.addWidget(self.pinned)
+        second.addStretch()
 
         self.use_dates.toggled.connect(self._dates_toggled)
         self._dates_toggled(False)
@@ -93,4 +110,5 @@ class FilterBar(QWidget):
             end=end,
             hour_from=self.hour_from.currentData(),
             hour_to=self.hour_to.currentData(),
+            pinned=True if self.pinned.isChecked() else None,
         )

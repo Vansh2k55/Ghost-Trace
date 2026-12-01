@@ -15,18 +15,29 @@ from storage.database import MemoryFilter
 
 log = logging.getLogger(__name__)
 
+PAUSE_CHOICES = (("15 minutes", 15), ("1 hour", 60))
+RECENT_DELETE_MINUTES = 15
+
 CONSENT_TEXT = (
     "While recording, GhostTrace takes a screenshot of the active window at a regular "
     "interval, but only for the applications on your allowed list (by default Google "
     "Chrome and Visual Studio Code). It reads the text in those screenshots so you can "
     "search them.\n\n"
-    "Everything stays on this computer. Nothing is uploaded. Stored data is NOT encrypted "
-    "by GhostTrace.\n\n"
+    "Everything stays on this computer. Nothing is uploaded. {encryption}\n\n"
     "Passwords, keys and card numbers are redacted on a best-effort basis. Redaction "
     "cannot be guaranteed to catch every sensitive item. Private browsing windows may "
     "not be detected, so pause recording before viewing anything sensitive.\n\n"
     "Enable recording?"
 )
+
+
+def consent_text(encrypted: bool) -> str:
+    state = (
+        "Stored data is encrypted for your Windows account."
+        if encrypted
+        else "Stored data is NOT encrypted unless you turn encryption on in Settings."
+    )
+    return CONSENT_TEXT.format(encryption=state)
 
 
 class Signals(QObject):
@@ -41,7 +52,9 @@ class Controller(QObject):
     status_changed = Signal(object)
     library_changed = Signal()
     theme_changed = Signal(str)
+    settings_applied = Signal()
     error = Signal(str)
+    notice = Signal(str)
 
     def __init__(self, signals: Signals, app: Application) -> None:
         super().__init__()
@@ -101,7 +114,7 @@ class Controller(QObject):
             answer = QMessageBox.question(
                 parent,
                 "Enable screen recording",
-                CONSENT_TEXT,
+                consent_text(self.app.library.encrypted),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -117,13 +130,47 @@ class Controller(QObject):
         else:
             self.start_recording(parent)
 
-    def pause_recording(self) -> None:
-        self.app.capture.pause()
+    def pause_recording(self, minutes: int | None = None) -> None:
+        self.app.capture.pause(minutes)
 
     def stop_recording(self) -> None:
         self.app.capture.stop()
 
+    # -- settings -----------------------------------------------------------
+
+    def apply_settings(self) -> str:
+        """Save and apply settings. Returns a problem to show, or an empty string."""
+        problem = self.app.settings_changed()
+        self.theme_changed.emit(self.app.settings.current.theme)
+        self.settings_applied.emit()
+        return problem
+
     # -- deletion -----------------------------------------------------------
+
+    def confirm_delete_recent(
+        self, parent: QWidget | None = None, done: Callable[[int], None] | None = None
+    ) -> None:
+        answer = QMessageBox.warning(
+            parent,
+            "Delete recent memories",
+            f"Permanently delete everything captured in the last {RECENT_DELETE_MINUTES} "
+            "minutes, including pinned memories? This cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.delete_recent(RECENT_DELETE_MINUTES, done)
+
+    def delete_recent(self, minutes: int, done: Callable[[int], None] | None = None) -> None:
+        def finished(count: int) -> None:
+            self.notice.emit(f"Deleted {count:,} recent memories.")
+            if done:
+                done(count)
+
+        self.run(lambda: self.app.delete_recent(minutes), finished)
+
+    def set_pinned(self, memory_id: int, pinned: bool, done: Callable[[bool], None]) -> None:
+        self.run(lambda: self.app.library.set_pinned(memory_id, pinned), done)
 
     def delete(self, ids: Sequence[int], done: Callable[[int], None] | None = None) -> None:
         self.run(lambda: self.app.library.delete(ids), done or (lambda count: None))

@@ -12,8 +12,11 @@ import threading
 import time
 from typing import Callable
 
+import psutil
+
 from config.settings import SettingsStore
 from core.pipeline import ProcessingPipeline
+from storage.database import MAX_INDEX_ATTEMPTS, Memory
 from storage.library import Library
 from storage.retention import apply_retention
 
@@ -21,8 +24,15 @@ log = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3
 IDLE_WAIT_SECONDS = 2.0
+# On battery, work is postponed only until this share of the queue limit is used.
+BATTERY_BACKLOG_SHARE = 0.8
 MAINTENANCE_SECONDS = 600
 SAVE_EVERY = 20
+
+
+def running_on_battery() -> bool:
+    battery = psutil.sensors_battery()
+    return battery is not None and battery.power_plugged is False
 
 
 class ProcessingService:
@@ -33,11 +43,13 @@ class ProcessingService:
         pipeline: ProcessingPipeline,
         *,
         on_error: Callable[[str], None] | None = None,
+        on_battery: Callable[[], bool] | None = None,
     ) -> None:
         self.library = library
         self.settings = settings
         self.pipeline = pipeline
         self.on_error = on_error or (lambda message: None)
+        self.on_battery = on_battery or running_on_battery
         self._wake = threading.Event()
         self._shutdown = threading.Event()
         self._thread: threading.Thread | None = None
@@ -89,17 +101,25 @@ class ProcessingService:
         self._last_maintenance = now
         apply_retention(self.library, self.settings.current)
 
+    def deferred(self) -> bool:
+        """True while recognition is waiting for mains power."""
+        settings = self.settings.current
+        if not settings.delay_ocr_on_battery or not self.on_battery():
+            return False
+        # Capture stops when the queue is full, so drain it before that happens.
+        return self.library.db.pending_count() < settings.max_pending_ocr * BATTERY_BACKLOG_SHARE
+
     def process_next(self) -> bool:
         """Process one memory. Returns False when there was nothing to do."""
+        if self.deferred():
+            return False
         db = self.library.db
         memory = db.next_pending()
         if memory is None:
             memory = db.next_unindexed() if self.pipeline.embedder.available() else None
             if memory is None:
                 return False
-            done = self.pipeline.index(memory)
-            self._count_saved()
-            return done
+            return self._index(memory)
         if memory.attempts >= MAX_ATTEMPTS:
             self._discard(memory.id, memory.captured_at)
             return True
@@ -112,6 +132,24 @@ class ProcessingService:
             if memory.attempts + 1 >= MAX_ATTEMPTS:
                 self._discard(memory.id, memory.captured_at)
                 self.on_error(f"A screenshot could not be processed: {error}")
+            self._shutdown.wait(1)
+            return True
+        self._count_saved()
+        return True
+
+    def _index(self, memory: Memory) -> bool:
+        """Add missing embeddings, giving up on a memory after repeated failures.
+
+        Its text stays searchable by keyword either way.
+        """
+        db = self.library.db
+        db.record_index_attempt(memory.id)
+        try:
+            self.pipeline.index(memory)
+        except Exception as error:
+            log.exception("Indexing failed for memory %d", memory.id)
+            if memory.index_attempts + 1 >= MAX_INDEX_ATTEMPTS:
+                self.on_error(f"A memory can only be searched by exact words: {error}")
             self._shutdown.wait(1)
             return True
         self._count_saved()

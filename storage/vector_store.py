@@ -17,12 +17,14 @@ import faiss
 import numpy as np
 
 from storage.database import Database
+from storage.encryption import FileCipher
 
 log = logging.getLogger(__name__)
 
 
 class VectorStore:
-    def __init__(self, path: Path, dimension: int) -> None:
+    def __init__(self, path: Path, dimension: int, cipher: FileCipher | None = None) -> None:
+        self.cipher = cipher
         self.path = Path(path)
         self.dimension = dimension
         self._lock = threading.RLock()
@@ -58,7 +60,10 @@ class VectorStore:
             return False
         try:
             # Deserialising from bytes avoids FAISS's problems with non-ASCII paths.
-            buffer = np.frombuffer(self.path.read_bytes(), dtype=np.uint8)
+            data = self.path.read_bytes()
+            if self.cipher is not None:
+                data = self.cipher.decrypt(data)
+            buffer = np.frombuffer(data, dtype=np.uint8)
             index = faiss.deserialize_index(buffer)
             if index.d != self.dimension or not hasattr(index, "id_map"):
                 return False
@@ -128,6 +133,8 @@ class VectorStore:
             if not self._dirty and self.path.exists():
                 return
             data = faiss.serialize_index(self._index).tobytes()
+            if self.cipher is not None:
+                data = self.cipher.encrypt(data)
             self.path.parent.mkdir(parents=True, exist_ok=True)
             temp = self.path.with_suffix(".tmp")
             temp.write_bytes(data)

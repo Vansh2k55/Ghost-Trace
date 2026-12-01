@@ -58,7 +58,7 @@ class FakeOcr:
         self.text = text
         self.error: Exception | None = None
 
-    def recognize(self, image) -> OcrResult:
+    def recognize(self, image, left_margin=None) -> OcrResult:
         if self.error:
             raise self.error
         lines = [

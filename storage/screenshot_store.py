@@ -11,11 +11,15 @@ from pathlib import Path
 
 from PIL import Image
 
+from storage.encryption import FileCipher
+
 log = logging.getLogger(__name__)
 
 
 class ScreenshotStore:
-    def __init__(self, data_dir: Path) -> None:
+    def __init__(self, data_dir: Path, cipher: FileCipher | None = None) -> None:
+        """With a cipher, screenshots are encrypted on disk."""
+        self.cipher = cipher
         self.root = Path(data_dir) / "screenshots"
         self.root.mkdir(parents=True, exist_ok=True)
 
@@ -32,9 +36,14 @@ class ScreenshotStore:
         return relative, self.overwrite(relative, image, quality)
 
     def overwrite(self, relative: str, image: Image.Image, quality: int) -> int:
+        return self.write(relative, encode_webp(image, quality))
+
+    def write(self, relative: str, data: bytes) -> int:
+        """Store already encoded image bytes; return the size on disk."""
         target = self.resolve(relative)
         target.parent.mkdir(parents=True, exist_ok=True)
-        data = encode_webp(image, quality)
+        if self.cipher is not None:
+            data = self.cipher.encrypt(data)
         # Write then rename so a crash never leaves a half-written screenshot.
         temp = target.with_suffix(".tmp")
         temp.write_bytes(data)
@@ -42,7 +51,10 @@ class ScreenshotStore:
         return len(data)
 
     def load(self, relative: str) -> Image.Image:
-        with Image.open(self.resolve(relative)) as image:
+        data = self.resolve(relative).read_bytes()
+        if self.cipher is not None:
+            data = self.cipher.decrypt(data)
+        with Image.open(io.BytesIO(data)) as image:
             return image.convert("RGB")
 
     def delete(self, relative: str) -> bool:
@@ -55,15 +67,25 @@ class ScreenshotStore:
             return False
 
     def all_files(self) -> list[str]:
-        return [
-            path.relative_to(self.root).as_posix()
-            for path in self.root.rglob("*")
-            if path.is_file()
-        ]
+        """Relative paths of all stored files, listed in a single pass.
 
-    def remove_orphans(self, known: set[str]) -> int:
+        An unreadable folder raises, so that its files are never mistaken for missing.
+        """
+
+        def fail(error: OSError) -> None:
+            raise error
+
+        found: list[str] = []
+        root = str(self.root)
+        for folder, _, names in os.walk(root, onerror=fail):
+            prefix = Path(folder).relative_to(root).as_posix()
+            found.extend(name if prefix == "." else f"{prefix}/{name}" for name in names)
+        return found
+
+    def remove_orphans(self, known: set[str], files: list[str] | None = None) -> int:
         """Delete files with no database row (left over from an interrupted run)."""
-        removed = sum(self.delete(name) for name in self.all_files() if name not in known)
+        files = self.all_files() if files is None else files
+        removed = sum(self.delete(name) for name in files if name not in known)
         self.prune_empty_folders()
         return removed
 

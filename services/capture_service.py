@@ -16,6 +16,7 @@ from core.capture import mask_areas
 from core.deduplication import Deduplicator
 from core.privacy import Verdict, check_window, redact_text
 from core.window_detector import Rect, WindowInfo
+from services.browser_link import Tab
 from storage.library import Library
 
 log = logging.getLogger(__name__)
@@ -79,6 +80,18 @@ class CaptureStatus:
     detail: str = ""
 
 
+class Tabs(Protocol):
+    """Browser tabs reported by the optional extension."""
+
+    def lookup(self, process_name: str, window_title: str) -> Tab | None: ...
+
+
+# A timed pause is re-checked at least this often, in case the computer slept.
+RESUME_CHECK_SECONDS = 5.0
+# Status detail announcing that a timed pause has ended.
+RESUMED = "resumed automatically"
+
+
 class CaptureService:
     def __init__(
         self,
@@ -88,10 +101,13 @@ class CaptureService:
         *,
         on_status: Callable[[CaptureStatus], None] | None = None,
         on_stored: Callable[[], None] | None = None,
+        tabs: Tabs | None = None,
     ) -> None:
         self.library = library
         self.settings = settings
         self.desktop = desktop
+        self.tabs = tabs
+        self._resume_at: float | None = None  # end of a timed pause
         self.deduplicator = Deduplicator()
         self.on_status = on_status or (lambda status: None)
         self.on_stored = on_stored or (lambda: None)
@@ -116,11 +132,31 @@ class CaptureService:
             raise PermissionError("Recording has not been enabled by the user")
         self._set_state(RecordingState.RECORDING)
 
-    def pause(self) -> None:
+    def pause(self, minutes: int | None = None, now: float | None = None) -> None:
+        """Pause until resumed, or for ``minutes`` after which recording restarts."""
+        now = time.time() if now is None else now
         with self._lock:
             if self._state is RecordingState.STOPPED:
                 return
-        self._set_state(RecordingState.PAUSED)
+            resume_at = None if minutes is None else now + minutes * 60
+        detail = ""
+        if resume_at is not None:
+            detail = f"resumes at {time.strftime('%H:%M', time.localtime(resume_at))}"
+        self._set_state(RecordingState.PAUSED, detail, resume_at)
+
+    def resume_if_due(self, now: float | None = None) -> bool:
+        """End a timed pause whose time is up. Returns True if recording restarted."""
+        now = time.time() if now is None else now
+        with self._lock:
+            if (
+                self._state is not RecordingState.PAUSED
+                or self._resume_at is None
+                or now < self._resume_at
+                or not self.settings.current.consent_given
+            ):
+                return False
+            self._set_state(RecordingState.RECORDING, RESUMED)
+        return True
 
     def stop(self) -> None:
         self._set_state(RecordingState.STOPPED)
@@ -130,13 +166,16 @@ class CaptureService:
         """Apply a new capture interval immediately."""
         self._wake.set()
 
-    def _set_state(self, state: RecordingState) -> None:
+    def _set_state(
+        self, state: RecordingState, detail: str = "", resume_at: float | None = None
+    ) -> None:
         with self._lock:
-            changed = state is not self._state
+            changed = (state, resume_at) != (self._state, self._resume_at)
             self._state = state
-            self._detail = ""
+            self._detail = detail
+            self._resume_at = resume_at
         if changed:
-            self.on_status(CaptureStatus(state))
+            self.on_status(CaptureStatus(state, detail))
             self._wake.set()
 
     def _set_detail(self, detail: str) -> None:
@@ -163,8 +202,14 @@ class CaptureService:
     def _run(self) -> None:
         try:
             while not self._shutdown.is_set():
+                self.resume_if_due()
                 recording = self.status.state is RecordingState.RECORDING
-                timeout = self.settings.current.capture_interval_seconds if recording else None
+                if recording:
+                    timeout = self.settings.current.capture_interval_seconds
+                elif self._resume_at is not None:
+                    timeout = RESUME_CHECK_SECONDS
+                else:
+                    timeout = None
                 woken = self._wake.wait(timeout)
                 self._wake.clear()
                 if self._shutdown.is_set():
@@ -209,6 +254,9 @@ class CaptureService:
             return Result.NO_WINDOW
         if check_window(window.process_name, window.title, settings) is not Verdict.ALLOWED:
             return Result.SKIPPED
+        tab = self._tab(window)
+        if tab is not None and tab.private:
+            return Result.SKIPPED
         if self.library.db.pending_count() >= settings.max_pending_ocr:
             self.library.db.add_stats(now, skipped_backlog=1)
             return Result.BACKLOG
@@ -236,9 +284,20 @@ class CaptureService:
             # The user may have pressed pause or stop during the grab.
             if self._state is not RecordingState.RECORDING:
                 return Result.NOT_RECORDING
-            return self._store(image, window, now)
+            # Looked up again: a report may have arrived during the grab.
+            tab = self._tab(window)
+            if tab is not None and tab.private:
+                return Result.SKIPPED
+            return self._store(image, window, now, tab.url if tab else "")
 
-    def _store(self, image: Image.Image, window: WindowInfo, now: float) -> Result:
+    def _tab(self, window: WindowInfo) -> Tab | None:
+        if self.tabs is None or not self.settings.current.browser_link_enabled:
+            return None
+        return self.tabs.lookup(window.process_name, window.title)
+
+    def _store(
+        self, image: Image.Image, window: WindowInfo, now: float, url: str = ""
+    ) -> Result:
         settings = self.settings.current
         key = window.process_name.lower()
         app_name = settings.allowed_apps.get(key)
@@ -271,6 +330,7 @@ class CaptureService:
             quality=settings.screenshot_quality,
             phash=str(decision.signature.phash),
             changed_ratio=decision.changed_ratio,
+            url=url,
         )
         self.deduplicator.remember(key, memory_id, decision.signature, now)
         self.on_stored()

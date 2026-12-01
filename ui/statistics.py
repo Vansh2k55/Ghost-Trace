@@ -21,6 +21,7 @@ class StatisticsPage(Page):
     def __init__(self, controller: Controller) -> None:
         super().__init__("Statistics", "Measured on this computer since data was last cleared.")
         self.controller = controller
+        self._request = 0
         body = ScrollBody()
         self.layout_.addWidget(body, 1)
 
@@ -64,13 +65,35 @@ class StatisticsPage(Page):
         body.content.addWidget(apps)
 
     def refresh(self) -> None:
+        """Read the figures on a background thread, then show them."""
         library = self.controller.app.library
-        db = library.db
-        totals = db.stat_totals()
+        self._request += 1
+        request = self._request
+
+        def load() -> dict:
+            db = library.db
+            return {
+                "totals": db.stat_totals(),
+                "retained": db.count_memories(),
+                "storage": library.storage_bytes(),
+                "ocr": db.average_ocr_ms(),
+                "search": db.average_search_ms(),
+                "daily": db.daily_activity(14),
+                "apps": db.app_counts(),
+            }
+
+        def done(data: dict) -> None:
+            if request == self._request:
+                self._show(data)
+
+        self.controller.run(load, done)
+
+    def _show(self, data: dict) -> None:
+        totals = data["totals"]
         captured = totals["captured"]
         self.cards["captured"].set(f"{captured:,}")
         self.cards["retained"].set(
-            f"{db.count_memories():,}", "Currently stored"
+            f"{data['retained']:,}", "Currently stored"
         )
         self.cards["duplicates"].set(
             f"{totals['duplicates']:,}",
@@ -80,11 +103,11 @@ class StatisticsPage(Page):
             format_bytes(totals["bytes_saved"]), "Based on the size of each matched screenshot"
         )
         self.cards["storage"].set(
-            format_bytes(library.storage_bytes()), "Screenshots, database and index"
+            format_bytes(data["storage"]), "Screenshots, database and index"
         )
-        ocr = db.average_ocr_ms()
+        ocr = data["ocr"]
         self.cards["ocr"].set(f"{ocr / 1000:.2f} s" if ocr is not None else "–", "Per screenshot")
-        search = db.average_search_ms()
+        search = data["search"]
         self.cards["search"].set(
             f"{search:.0f} ms" if search is not None else "–", "Last 1,000 searches"
         )
@@ -93,5 +116,5 @@ class StatisticsPage(Page):
             f"{totals['skipped_backlog']:,} skipped (queue full), "
             f"{totals['ocr_failed']:,} failed",
         )
-        self.chart.set_days(db.daily_activity(14))
-        self.apps.set_rows(db.app_counts())
+        self.chart.set_days(data["daily"])
+        self.apps.set_rows(data["apps"])

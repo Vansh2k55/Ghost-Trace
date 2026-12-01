@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import secrets
 import shutil
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -12,14 +14,17 @@ from core.embeddings import Embedder, SentenceEmbedder
 from core.ocr_engine import OcrEngine, RapidOcrEngine
 from core.pipeline import ProcessingPipeline
 from search.hybrid_search import SearchEngine
+from services.browser_link import BrowserLinkServer, TabRegistry
 from services.capture_service import CaptureService, CaptureStatus, Desktop
 from services.processing_service import ProcessingService
+from storage.database import MemoryFilter
+from storage.encryption import KEY_FILE, PENDING_FILE
 from storage.library import Library
 
 log = logging.getLogger(__name__)
 
 _DATA_ITEMS = ("ghosttrace.db", "ghosttrace.db-wal", "ghosttrace.db-shm", "vectors.faiss",
-               "screenshots")
+               KEY_FILE, PENDING_FILE, "screenshots")
 
 
 class Application:
@@ -36,33 +41,84 @@ class Application:
         self.settings = settings
         self.startup_warning = migrate_storage(settings)
         self.embedder = embedder or SentenceEmbedder()
-        self.library = Library(settings.current.data_dir, self.embedder.dimension)
+        self.library = Library(
+            settings.current.data_dir,
+            self.embedder.dimension,
+            encrypt=settings.current.encrypt_data,
+        )
         self.library.open()
         self.search = SearchEngine(self.library, self.embedder)
         pipeline = ProcessingPipeline(self.library, ocr or RapidOcrEngine(), self.embedder)
         self.processing = ProcessingService(
             self.library, settings, pipeline, on_error=on_error
         )
+        self.tabs = TabRegistry()
+        self.browser_link: BrowserLinkServer | None = None
         self.capture = CaptureService(
             self.library,
             settings,
             desktop or Desktop.windows(),
             on_status=on_status,
             on_stored=self.processing.notify,
+            tabs=self.tabs,
         )
         self._closed = False
 
     def launch(self) -> None:
+        if problem := self.update_browser_link():
+            self.startup_warning = f"{self.startup_warning}\n{problem}".strip()
         self.processing.launch()
         self.capture.launch()
         current = self.settings.current
         if current.auto_start_recording and current.consent_given:
             self.capture.start()
 
-    def settings_changed(self) -> None:
+    def settings_changed(self) -> str:
+        """Save and apply settings. Returns a problem to show, or an empty string."""
+        current = self.settings.current
+        if current.browser_link_enabled and not current.browser_link_token:
+            current.browser_link_token = secrets.token_urlsafe(24)
         self.settings.save()
+        problem = self.update_browser_link()
         self.capture.reschedule()
         self.processing.request_maintenance()
+        return problem
+
+    def update_browser_link(self) -> str:
+        """Start, restart or stop the extension endpoint to match the settings."""
+        current = self.settings.current
+        wanted = current.browser_link_enabled and bool(current.browser_link_token)
+        server = self.browser_link
+        if server is not None:
+            if wanted and (server.requested_port, server.token) == (
+                current.browser_link_port,
+                current.browser_link_token,
+            ):
+                return ""
+            server.close()
+            self.browser_link = None
+            self.tabs.clear()
+        if not wanted:
+            return ""
+        try:
+            self.browser_link = BrowserLinkServer(
+                self.tabs, current.browser_link_port, current.browser_link_token
+            )
+        except OSError as error:
+            log.warning("The browser link could not start", exc_info=True)
+            return (
+                f"The browser link could not use port {current.browser_link_port}: {error}"
+            )
+        return ""
+
+    def delete_recent(self, minutes: int, now: float | None = None) -> int:
+        """Delete everything seen in the last ``minutes``, pinned memories included."""
+        now = time.time() if now is None else now
+        self.capture.deduplicator.clear()
+        count = self.library.delete_matching(MemoryFilter(seen_since=now - minutes * 60))
+        if count:
+            self.library.db.compact()
+        return count
 
     def clear_data(self) -> None:
         self.capture.stop()
@@ -73,6 +129,9 @@ class Application:
         if self._closed:
             return
         self._closed = True
+        if self.browser_link is not None:
+            self.browser_link.close()
+            self.browser_link = None
         self.capture.shutdown()
         self.processing.shutdown()
         if self.processing.alive:

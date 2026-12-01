@@ -46,7 +46,7 @@ class OcrResult:
 
 
 class OcrEngine(Protocol):
-    def recognize(self, image: Image.Image) -> OcrResult: ...
+    def recognize(self, image: Image.Image, left_margin: int | None = None) -> OcrResult: ...
 
 
 class RapidOcrEngine:
@@ -65,26 +65,49 @@ class RapidOcrEngine:
         self._max_side = max_side
         self._upscale = upscale
         self._engine = None
+        self._strip_engine = None
         self._lock = threading.Lock()
+
+    def _create(self, extra: dict[str, object]):
+        from rapidocr import RapidOCR
+
+        return RapidOCR(
+            params={
+                "Global.log_level": "error",
+                "Global.max_side_len": self._max_side,
+                "Global.use_cls": self._angle_classifier,
+                "EngineConfig.onnxruntime.intra_op_num_threads": self._threads,
+                "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+                **extra,
+            }
+        )
 
     def _load(self):
         if self._engine is None:
-            from rapidocr import RapidOCR
-
-            self._engine = RapidOCR(
-                params={
-                    "Global.log_level": "error",
-                    "Global.max_side_len": self._max_side,
-                    "Global.use_cls": self._angle_classifier,
-                    "EngineConfig.onnxruntime.intra_op_num_threads": self._threads,
-                    "EngineConfig.onnxruntime.inter_op_num_threads": 1,
-                }
-            )
+            self._engine = self._create({})
         return self._engine
 
-    def recognize(self, image: Image.Image) -> OcrResult:
+    def _load_for_strips(self):
+        """An engine that reads wide, low strips at their own size.
+
+        By default the detector enlarges an image until its shorter side is 736
+        pixels, which makes a strip slower than the whole frame, and it treats very
+        wide images as a single line.
+        """
+        if self._strip_engine is None:
+            self._strip_engine = self._create(
+                {
+                    "Det.limit_type": "max",
+                    "Det.limit_side_len": self._max_side,
+                    "Global.width_height_ratio": -1,
+                }
+            )
+        return self._strip_engine
+
+    def recognize(self, image: Image.Image, left_margin: int | None = None) -> OcrResult:
+        """``left_margin`` anchors indentation when ``image`` is a strip of a frame."""
         with self._lock:
-            engine = self._load()
+            engine = self._load() if left_margin is None else self._load_for_strips()
             started = time.perf_counter()
             source = image.convert("RGB")
             if self._upscale != 1.0:
@@ -105,10 +128,12 @@ class RapidOcrEngine:
                             Segment(text, (int(left), int(top), int(right), int(bottom)))
                         )
             elapsed = (time.perf_counter() - started) * 1000
-        return OcrResult(arrange_lines(segments), elapsed)
+        return OcrResult(arrange_lines(segments, left_margin), elapsed)
 
 
-def arrange_lines(segments: Sequence[Segment]) -> list[OcrLine]:
+def arrange_lines(
+    segments: Sequence[Segment], left_margin: int | None = None
+) -> list[OcrLine]:
     """Rebuild reading order, line breaks and indentation from text positions.
 
     Segments whose vertical centres overlap form one line. Horizontal gaps are
@@ -121,7 +146,8 @@ def arrange_lines(segments: Sequence[Segment]) -> list[OcrLine]:
         (s.box[2] - s.box[0]) / len(s.text) for s in segments if len(s.text) >= 3
     ] or [(s.box[2] - s.box[0]) / max(len(s.text), 1) for s in segments]
     char_width = max(statistics.median(widths), 1.0)
-    left_margin = min(s.box[0] for s in segments)
+    if left_margin is None:
+        left_margin = min(s.box[0] for s in segments)
 
     rows: list[list[Segment]] = []
     for segment in sorted(segments, key=lambda s: (s.box[1] + s.box[3]) / 2):
@@ -138,7 +164,7 @@ def arrange_lines(segments: Sequence[Segment]) -> list[OcrLine]:
     lines: list[OcrLine] = []
     for row in rows:
         row.sort(key=lambda s: s.box[0])
-        indent = min(int(round((row[0].box[0] - left_margin) / char_width)), MAX_INDENT)
+        indent = max(0, min(int(round((row[0].box[0] - left_margin) / char_width)), MAX_INDENT))
         text = " " * indent + row[0].text
         for previous, current in zip(row, row[1:]):
             gap = int(round((current.box[0] - previous.box[2]) / char_width))

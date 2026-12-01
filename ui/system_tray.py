@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QSystemTr
 
 from services.capture_service import CaptureStatus, RecordingState
 from ui import styles
-from ui.controller import Controller
+from ui.controller import PAUSE_CHOICES, RECENT_DELETE_MINUTES, Controller
 
 STATE_NAME = {
     RecordingState.RECORDING: "Recording",
@@ -67,6 +67,18 @@ class SystemTray(QObject):
         self.start = self._action("Start recording", lambda: controller.start_recording())
         self.pause = self._action("Pause recording", controller.pause_recording)
         self.stop = self._action("Stop recording", controller.stop_recording)
+        self.pause_menu = self.menu.addMenu("Pause for")
+        for text, minutes in PAUSE_CHOICES:
+            self._action(
+                text,
+                lambda minutes=minutes: controller.pause_recording(minutes),
+                self.pause_menu,
+            )
+        self.menu.addSeparator()
+        self.forget = self._action(
+            f"Delete last {RECENT_DELETE_MINUTES} minutes…",
+            lambda: controller.confirm_delete_recent(),
+        )
         self.menu.addSeparator()
         self.menu.addAction("Exit GhostTrace", self.exit_requested.emit)
         self.icon.setContextMenu(self.menu)
@@ -74,8 +86,8 @@ class SystemTray(QObject):
         controller.status_changed.connect(self.show_status)
         self.show_status(controller.status)
 
-    def _action(self, text: str, slot) -> QAction:
-        action = self.menu.addAction(text)
+    def _action(self, text: str, slot, menu: QMenu | None = None) -> QAction:
+        action = (menu or self.menu).addAction(text)
         action.triggered.connect(lambda _=False: slot())
         return action
 
@@ -101,6 +113,7 @@ class SystemTray(QObject):
         self.start.setEnabled(state is not RecordingState.RECORDING)
         self.pause.setEnabled(state is RecordingState.RECORDING)
         self.stop.setEnabled(state is not RecordingState.STOPPED)
+        self.pause_menu.setEnabled(state is not RecordingState.STOPPED)
 
     def notify(self, message: str) -> None:
         self.icon.showMessage("GhostTrace", message, app_icon(self.controller.status.state))

@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 
 from core.embeddings import Embedder
-from search.keyword_search import keyword_search, query_terms
+from search.keyword_search import corrections, keyword_search, query_terms
 from search.query_parser import parse_query
 from search.ranking import nearly_same, reciprocal_rank_fusion, token_set
 from search.semantic_search import MIN_SIMILARITY, semantic_search
@@ -93,7 +93,15 @@ class SearchEngine:
 
         keyword_ids: list[int] = []
         if mode in (SearchMode.HYBRID, SearchMode.KEYWORD):
-            keyword_ids = [i for i, _ in keyword_search(self.library.db, text, filters)]
+            corrected = corrections(self.library.db, text)
+            keyword_ids = [
+                i
+                for i, _ in keyword_search(
+                    self.library.db, text, filters, corrected=corrected
+                )
+            ]
+            # Corrected words are highlighted in the results too.
+            terms = terms + [word for words in corrected.values() for word in words]
 
         semantic_chunks: dict[int, str] = {}
         semantic_ids: list[int] = []

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>GhostTrace Link</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font: 14px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 2rem auto; padding: 0 1rem; }
+    label { display: block; margin-top: 1rem; font-weight: 600; }
+    input { box-sizing: border-box; width: 100%; padding: .4rem; font: inherit; }
+    button { margin-top: 1rem; padding: .4rem 1rem; font: inherit; }
+  </style>
+</head>
+<body>
+  <h1>GhostTrace Link</h1>
+  <p>In GhostTrace, open <strong>Settings → Browser extension</strong>, enable it, press
+     <strong>Save</strong>, then copy the pairing code into the box below.</p>
+  <label for="token">Pairing code</label>
+  <input id="token" type="password" autocomplete="off">
+  <label for="port">Port</label>
+  <input id="port" type="number" min="1024" max="65535">
+  <button id="save">Save and test</button>
+  <p id="status" role="status"></p>
+  <p>Only the active tab's title and address are sent, only to this computer. To have private
+     tabs skipped, allow this extension in incognito or private windows.</p>
+  <script src="options.js"></script>
+</body>
+</html>

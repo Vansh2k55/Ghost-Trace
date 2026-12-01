@@ -15,10 +15,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from services.capture_service import CaptureStatus, RecordingState
+from services.capture_service import RESUMED, CaptureStatus, RecordingState
 from ui import styles
 from ui.controller import Controller
 from ui.home import HomePage
+from ui.hotkey import GlobalHotkey
 from ui.search_page import SearchPage
 from ui.settings import SettingsPage
 from ui.statistics import StatisticsPage
@@ -114,6 +115,9 @@ class MainWindow(QMainWindow):
         controller.library_changed.connect(self._library_changed)
         controller.error.connect(self._show_error)
         controller.theme_changed.connect(self.change_theme)
+        controller.notice.connect(self._show_notice)
+        self.hotkey = GlobalHotkey(self.open_search)
+        controller.settings_applied.connect(self.apply_hotkey)
         # Debounce so rapid captures do not rebuild a page repeatedly.
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
@@ -121,6 +125,7 @@ class MainWindow(QMainWindow):
 
         self.show_status(controller.status)
         self.show_page(0)
+        self.apply_hotkey()
 
     def show_page(self, index: int) -> None:
         self.nav.button(index).setChecked(True)
@@ -147,7 +152,24 @@ class MainWindow(QMainWindow):
         self.show_page(1)
         self.search.search_for(text)
 
+    def apply_hotkey(self) -> None:
+        settings = self.controller.app.settings.current
+        wanted = settings.hotkey if settings.hotkey_enabled else ""
+        if not self.hotkey.register(wanted):
+            self._show_error(
+                f"The shortcut {wanted} is used by another program. Choose another in Settings."
+            )
+
+    def open_search(self) -> None:
+        """Show the window with the cursor in the search box."""
+        self.reveal()
+        self.show_page(1)
+        self.search.query.setFocus()
+        self.search.query.selectAll()
+
     def show_status(self, status: CaptureStatus) -> None:
+        if status.detail == RESUMED and self.tray.available():
+            self.tray.notify("The pause has ended. GhostTrace is recording again.")
         self.state_label.setText(f"● {STATE_NAME[status.state]}")
         self.state_label.setStyleSheet(f"color:{state_colour(status.state)};")
         self.state_detail.setText(status.detail)
@@ -187,6 +209,9 @@ class MainWindow(QMainWindow):
         page = self.stack.currentWidget()
         if page in (self.home, self.statistics):
             page.refresh()
+
+    def _show_notice(self, message: str) -> None:
+        self._show_error(message)  # shown in the same places
 
     def _show_error(self, message: str) -> None:
         if self.isVisible():
@@ -239,6 +264,7 @@ class MainWindow(QMainWindow):
             return
         self._quitting = True
         self.controller.app.capture.stop()
+        self.hotkey.unregister()
         self.indicator.hide()
         self.tray.icon.hide()
         self.hide()

@@ -226,6 +226,8 @@ class MemoryCard(QFrame):
         title.setToolTip(html.escape(memory.window_title))
         column.addWidget(title)
         meta = f"{memory.app_name}  ·  {format_time(memory.captured_at)}"
+        if memory.pinned:
+            meta += "  ·  ★ Pinned"
         column.addWidget(label(meta, "muted"))
 
         if snippet is None:

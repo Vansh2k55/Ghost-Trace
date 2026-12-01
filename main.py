@@ -28,7 +28,7 @@ def configure_logging(verbose: bool) -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         handlers=handlers,
     )
-    for noisy in ("PIL", "RapidOCR", "sentence_transformers", "urllib3", "filelock",
+    for noisy in ("PIL", "RapidOCR", "urllib3", "filelock",
                   "faiss", "httpx", "httpx2"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
@@ -53,8 +53,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Embedding model installed in {download_model()}")
         return 0
 
-    # Torch must be imported before Qt on Windows to avoid DLL load conflicts.
-    import torch  # noqa: F401
+    # ONNX Runtime must load before Qt on Windows to avoid DLL conflicts.
+    import onnxruntime  # noqa: F401
 
     from PySide6.QtCore import QLockFile
     from PySide6.QtWidgets import QApplication, QMessageBox

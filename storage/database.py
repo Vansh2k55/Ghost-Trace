@@ -12,9 +12,24 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
-from typing import Iterator, Sequence
+from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+# Statements that take a database from the previous version to the keyed one.
+# Each version is applied in one transaction. Never edit a released entry: add one.
+_MIGRATIONS: dict[int, tuple[str, ...]] = {
+    2: (
+        "ALTER TABLE memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+        # JSON list of [left, top, right, bottom], one per line of ocr_text.
+        "ALTER TABLE memories ADD COLUMN ocr_boxes TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE memories ADD COLUMN index_attempts INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE memories ADD COLUMN url TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE memories ADD COLUMN compressed INTEGER NOT NULL DEFAULT 0",
+    ),
+}
+
+MAX_INDEX_ATTEMPTS = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
@@ -82,6 +97,9 @@ CREATE TABLE IF NOT EXISTS daily_stats (
     bytes_saved     INTEGER NOT NULL DEFAULT 0
 );
 
+-- The distinct words in the full-text index, used to correct misspelt queries.
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_vocab USING fts5vocab(memories_fts, 'row');
+
 -- Latency only. Query text is deliberately not recorded.
 CREATE TABLE IF NOT EXISTS search_log (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -119,6 +137,11 @@ class Memory:
     ocr_text: str
     ocr_ms: float | None
     redactions: int
+    pinned: int = 0
+    ocr_boxes: str = ""
+    index_attempts: int = 0
+    url: str = ""
+    compressed: int = 0
 
     @property
     def when(self) -> datetime:
@@ -134,6 +157,8 @@ class MemoryFilter:
     end: float | None = None  # exclusive
     hour_from: int | None = None  # local time of day, inclusive
     hour_to: int | None = None  # local time of day, inclusive
+    pinned: bool | None = None  # None means pinned and unpinned alike
+    seen_since: float | None = None  # still on screen at or after this time
 
     @property
     def is_empty(self) -> bool:
@@ -151,6 +176,12 @@ class MemoryFilter:
         if self.end is not None:
             clauses.append(f"{alias}.captured_at < ?")
             params.append(self.end)
+        if self.pinned is not None:
+            clauses.append(f"{alias}.pinned = ?")
+            params.append(int(self.pinned))
+        if self.seen_since is not None:
+            clauses.append(f"{alias}.last_seen_at >= ?")
+            params.append(self.seen_since)
         if self.hour_from is not None or self.hour_to is not None:
             low = 0 if self.hour_from is None else self.hour_from
             high = 23 if self.hour_to is None else self.hour_to
@@ -167,8 +198,10 @@ def placeholders(count: int) -> str:
 
 
 class Database:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, key: bytes | None = None) -> None:
+        """``key`` is a 32-byte SQLCipher key; None means an unencrypted database."""
         self.path = Path(path)
+        self._key = key
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
         self._write_lock = threading.RLock()
@@ -183,10 +216,13 @@ class Database:
         conn = getattr(self._local, "conn", None)
         if conn is None:
             # check_same_thread=False only so close() can run from another thread.
-            conn = sqlite3.connect(
+            driver = driver_for(self._key)
+            conn = driver.connect(
                 self.path, timeout=30, isolation_level=None, check_same_thread=False
             )
-            conn.row_factory = sqlite3.Row
+            if self._key is not None:
+                conn.execute(f"PRAGMA key = \"x'{self._key.hex()}'\"")
+            conn.row_factory = driver.Row
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA foreign_keys=ON")
@@ -222,7 +258,16 @@ class Database:
             conn.execute(
                 "INSERT INTO memories_fts(memories_fts, rank) VALUES('secure-delete', 1)"
             )
-            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            if version == 0:
+                conn.execute("PRAGMA user_version=1")
+            self._migrate(max(version, 1))
+
+    def _migrate(self, version: int) -> None:
+        for target in range(version + 1, SCHEMA_VERSION + 1):
+            with self.write() as conn:
+                for statement in _MIGRATIONS[target]:
+                    conn.execute(statement)
+                conn.execute(f"PRAGMA user_version={target}")
 
     @property
     def closed(self) -> bool:
@@ -261,12 +306,13 @@ class Database:
         height: int,
         phash: str = "",
         changed_ratio: float = 1.0,
+        url: str = "",
     ) -> int:
         with self.write() as conn:
             cursor = conn.execute(
                 "INSERT INTO memories (captured_at, last_seen_at, app_name, process_name,"
-                " window_title, image_path, image_bytes, width, height, phash, changed_ratio)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                " window_title, image_path, image_bytes, width, height, phash, changed_ratio,"
+                " url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     captured_at,
                     captured_at,
@@ -279,6 +325,7 @@ class Database:
                     height,
                     phash,
                     changed_ratio,
+                    url,
                 ),
             )
             return int(cursor.lastrowid or 0)
@@ -336,6 +383,7 @@ class Database:
         """A processed memory with no embeddings (the model was missing at the time)."""
         row = self.connection().execute(
             "SELECT * FROM memories m WHERE status='done'"
+            f" AND index_attempts<{MAX_INDEX_ATTEMPTS}"
             " AND (ocr_text<>'' OR window_title<>'')"
             " AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.memory_id=m.id)"
             " ORDER BY id DESC LIMIT 1"
@@ -345,6 +393,49 @@ class Database:
     def record_attempt(self, memory_id: int) -> None:
         with self.write() as conn:
             conn.execute("UPDATE memories SET attempts=attempts+1 WHERE id=?", (memory_id,))
+
+    def record_index_attempt(self, memory_id: int) -> None:
+        with self.write() as conn:
+            conn.execute(
+                "UPDATE memories SET index_attempts=index_attempts+1 WHERE id=?", (memory_id,)
+            )
+
+    def set_pinned(self, memory_id: int, pinned: bool) -> bool:
+        with self.write() as conn:
+            return bool(
+                conn.execute(
+                    "UPDATE memories SET pinned=? WHERE id=?", (int(pinned), memory_id)
+                ).rowcount
+            )
+
+    def compressible(self, before: float, limit: int) -> list[Memory]:
+        """Processed, unpinned memories older than ``before`` still at full size."""
+        rows = self.connection().execute(
+            "SELECT * FROM memories WHERE status='done' AND compressed=0 AND pinned=0"
+            " AND captured_at<? ORDER BY captured_at LIMIT ?",
+            (before, limit),
+        )
+        return [Memory(**row) for row in rows]
+
+    def mark_compressed(self, memory_id: int, image_bytes: int) -> None:
+        with self.write() as conn:
+            conn.execute(
+                "UPDATE memories SET compressed=1, image_bytes=? WHERE id=?",
+                (image_bytes, memory_id),
+            )
+
+    def memory_files(self) -> list[tuple[int, str]]:
+        rows = self.connection().execute("SELECT id, image_path FROM memories")
+        return [(row[0], row[1]) for row in rows]
+
+    def terms_like(self, prefix: str, shortest: int, longest: int) -> list[str]:
+        """Indexed words starting with ``prefix`` within a range of lengths."""
+        rows = self.connection().execute(
+            "SELECT term FROM memories_vocab WHERE term >= ? AND term < ?"
+            " AND length(term) BETWEEN ? AND ? LIMIT 5000",
+            (prefix, prefix + "\U0010ffff", shortest, longest),
+        )
+        return [row[0] for row in rows]
 
     def touch_memory(self, memory_id: int, seen_at: float) -> None:
         with self.write() as conn:
@@ -372,6 +463,7 @@ class Database:
         redactions: int,
         image_bytes: int,
         chunks: Sequence[tuple[str, bytes]],
+        ocr_boxes: str = "",
     ) -> list[int] | None:
         """Atomically store OCR output and embeddings.
 
@@ -380,8 +472,9 @@ class Database:
         with self.write() as conn:
             updated = conn.execute(
                 "UPDATE memories SET status='done', ocr_text=?, window_title=?, ocr_ms=?,"
-                " redactions=?, image_bytes=? WHERE id=?",
-                (ocr_text, window_title, ocr_ms, redactions, image_bytes, memory_id),
+                " redactions=?, image_bytes=?, ocr_boxes=? WHERE id=?",
+                (ocr_text, window_title, ocr_ms, redactions, image_bytes, ocr_boxes,
+                 memory_id),
             ).rowcount
             if not updated:
                 return None
@@ -427,8 +520,11 @@ class Database:
         ).fetchone()[0]
 
     def oldest_ids(self, limit: int) -> list[tuple[int, int]]:
+        """The oldest memories that automatic deletion may remove (pinned ones are kept)."""
         rows = self.connection().execute(
-            "SELECT id, image_bytes FROM memories ORDER BY captured_at, id LIMIT ?", (limit,)
+            "SELECT id, image_bytes FROM memories WHERE pinned=0"
+            " ORDER BY captured_at, id LIMIT ?",
+            (limit,),
         )
         return [(row[0], row[1]) for row in rows]
 
@@ -518,6 +614,15 @@ class Database:
             conn.execute("DELETE FROM daily_stats")
             conn.execute("DELETE FROM search_log")
             conn.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')")
+
+
+def driver_for(key: bytes | None) -> Any:
+    """The database module: SQLCipher for encrypted data, otherwise the standard one."""
+    if key is None:
+        return sqlite3
+    from sqlcipher3 import dbapi2
+
+    return dbapi2
 
 
 def _batched(values: Sequence[int], size: int = 500) -> Iterator[list[int]]:
